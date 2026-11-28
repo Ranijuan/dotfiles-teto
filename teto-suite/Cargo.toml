@@ -1,0 +1,8 @@
+[package]
+name = "teto-suite"
+version = "0.3.0"
+edition = "2021"
+
+[dependencies]
+chrono = "0.4"
+eframe = "0.29"

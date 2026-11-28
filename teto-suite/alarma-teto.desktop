@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=ALARMA TETO
+Comment=Alarmas, descargas y galería de Kasane Teto
+Exec=/home/ranijuan/.local/bin/alarma-teto
+Icon=alarm-symbolic
+Terminal=false
+Type=Application
+Categories=Utility;Clock;
+StartupWMClass=alarma-teto

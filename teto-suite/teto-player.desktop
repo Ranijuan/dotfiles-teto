@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=TETO PLAYER
+Comment=Reproductor de música local
+Exec=/home/ranijuan/.local/bin/teto-player
+Icon=multimedia-audio-player
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=teto-player
