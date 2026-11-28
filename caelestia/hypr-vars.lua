@@ -1,10 +1,12 @@
 return {
+  kbNexus = "SUPER + BACKSLASH",
   browser = "librewolf",
   kbTerminal = "SUPER + T",
   kbBrowser = "SUPER + W",
   kbEditor = "SUPER + C",
   kbFileExplorer = "SUPER + E",
   kbScreenshot = "SUPER + P",
+  kbPinWindow = "SUPER + ALT + P",
   kbLock = "SUPER + L",
   kbMonitor = "SUPER + TAB",
   kbWallpaper = "SUPER + SHIFT + W",
@@ -12,5 +14,4 @@ return {
   cmdCustom1 = "claude-desktop-native",
   kbCustom2 = "SUPER + M",
   cmdCustom2 = "spotify",
-  kbNexus = "SUPER + BACKSLASH"
 }
