@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 
+import Quickshell.Io
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -24,6 +25,47 @@ Item {
 
     ButtonGroup {
         id: sources
+    }
+        ButtonGroup {
+        id: puertos
+    }
+
+    property string puerto: ""
+    property bool audifonosConectados: false
+
+    Process {
+        id: leerPuerto
+        command: ["bash", "-c", "pactl list sinks | grep -E 'analog-output-headphones|Active Port'"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let activo = "speaker";
+                let conectado = false;
+                for (const l of text.split("
+")) {
+                    if (l.indexOf("Active Port") >= 0)
+                        activo = l.indexOf("headphones") >= 0 ? "headphones" : "speaker";
+                    else if (l.indexOf("analog-output-headphones") >= 0)
+                        conectado = l.indexOf("not available") < 0;
+                }
+                root.puerto = activo;
+                root.audifonosConectados = conectado;
+            }
+        }
+    }
+
+    Process {
+        id: cambiarPuerto
+        property string destino: "analog-output-speaker"
+        command: ["bash", "-c", "pactl set-sink-port alsa_output.pci-0000_03_00.6.analog-stereo " + destino + "; pactl set-default-sink alsa_output.pci-0000_03_00.6.analog-stereo"]
+        onExited: leerPuerto.running = true
+    }
+
+    Timer {
+        interval: 1000
+        running: true
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: leerPuerto.running = true
     }
 
     ColumnLayout {
@@ -52,6 +94,37 @@ Item {
                 checked: Audio.sink?.id === modelData.id
                 onClicked: Audio.setAudioSink(modelData)
                 text: modelData.description
+            }
+        }
+
+        StyledText {
+            Layout.topMargin: Tokens.spacing.medium
+            visible: root.audifonosConectados
+            text: "Puerto de salida"
+            font: Tokens.font.body.builders.medium.weight(Font.Medium).build()
+        }
+
+        StyledRadioButton {
+            Layout.fillWidth: true
+            ButtonGroup.group: puertos
+            checked: root.puerto === "headphones"
+            visible: root.audifonosConectados
+            text: "Audífonos"
+            onClicked: {
+                cambiarPuerto.destino = "analog-output-headphones";
+                cambiarPuerto.running = true;
+            }
+        }
+
+        StyledRadioButton {
+            Layout.fillWidth: true
+            ButtonGroup.group: puertos
+            checked: root.puerto === "speaker"
+            visible: root.audifonosConectados
+            text: "Parlantes laptop"
+            onClicked: {
+                cambiarPuerto.destino = "analog-output-speaker";
+                cambiarPuerto.running = true;
             }
         }
 
