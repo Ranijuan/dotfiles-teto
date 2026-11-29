@@ -1,0 +1,21 @@
+#!/bin/bash
+CONF="$HOME/.config/wireplumber/wireplumber.conf.d/53-nombre-audio.conf"
+
+revisar() {
+  if pactl list sinks | grep 'Active Port' | grep -q headphones; then
+    nuevo="Audífonos"
+  else
+    nuevo="Laptop"
+  fi
+  actual=$(grep -o 'node.description = "[^"]*"' "$CONF" | cut -d'"' -f2)
+  [ "$actual" = "$nuevo" ] && return
+  sed -i -E "s/(node\.(description|nick) = )\"[^\"]*\"/\1\"$nuevo\"/" "$CONF"
+  systemctl --user restart wireplumber
+}
+
+revisar
+pactl subscribe | while read -r linea; do
+  case "$linea" in
+    *"on sink"*) sleep 1; revisar ;;
+  esac
+done
