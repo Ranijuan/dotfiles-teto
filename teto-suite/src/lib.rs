@@ -231,3 +231,38 @@ pub fn shuffle_by_time(v: &mut Vec<PathBuf>) {
         v.swap(i, j);
     }
 }
+// ---------- Spotify (vía spotdl) ----------
+pub fn is_spotify(s: &str) -> bool {
+    s.contains("open.spotify.com/") || s.starts_with("spotify:")
+}
+
+pub fn spotify_download(url: &str, mut on_line: impl FnMut(String)) -> bool {
+    let dir = music_dir();
+    let _ = fs::create_dir_all(&dir);
+    let out = format!("{}/{{artists}} - {{title}}", dir.display());
+    let spotdl = format!("{}/.local/bin/spotdl", std::env::var("HOME").unwrap_or_default());
+    let child = Command::new(&spotdl)
+        .args(["download", url, "--format", "mp3", "--overwrite", "skip", "--simple-tui", "--output", &out])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn();
+    match child {
+        Ok(mut c) => {
+            if let Some(o) = c.stdout.take() {
+                for line in BufReader::new(o).lines().flatten() {
+                    on_line(line);
+                }
+            }
+            c.wait().map(|s| s.success()).unwrap_or(false)
+        }
+        Err(_) => false,
+    }
+}
+
+pub fn download_any(target: &str, on_line: impl FnMut(String)) -> bool {
+    if is_spotify(target) {
+        spotify_download(target, on_line)
+    } else {
+        yt_download_smart(target, on_line)
+    }
+}
