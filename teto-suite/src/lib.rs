@@ -266,3 +266,47 @@ pub fn download_any(target: &str, on_line: impl FnMut(String)) -> bool {
         yt_download_smart(target, on_line)
     }
 }
+
+// ---------- playlists ----------
+pub fn playlists_dir() -> PathBuf {
+    conf_dir().join("playlists")
+}
+
+fn pl_path(name: &str) -> PathBuf {
+    let clean: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | '\0')).collect();
+    playlists_dir().join(format!("{}.txt", clean.trim()))
+}
+
+pub fn list_playlists() -> Vec<String> {
+    let _ = fs::create_dir_all(playlists_dir());
+    let mut v: Vec<String> = fs::read_dir(playlists_dir())
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().map_or(false, |x| x == "txt"))
+                .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+// nombres de archivo (con .mp3) que tiene la playlist
+pub fn load_playlist(name: &str) -> Vec<String> {
+    fs::read_to_string(pl_path(name))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+pub fn save_playlist(name: &str, files: &[String]) {
+    let _ = fs::create_dir_all(playlists_dir());
+    let _ = fs::write(pl_path(name), files.join("\n"));
+}
+
+pub fn delete_playlist(name: &str) {
+    let _ = fs::remove_file(pl_path(name));
+}
