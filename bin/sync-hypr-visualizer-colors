@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+sleep 1
+
+scheme="$HOME/.config/hypr/scheme/current.lua"
+config="$HOME/.config/hypr-visualizer/config"
+
+[[ -r "$scheme" ]] || exit 0
+command -v hypr-visualizer-settings >/dev/null || exit 0
+
+primary=$(sed -n 's/.*primary = "\([0-9A-Fa-f]\{6\}\)".*/\1/p' "$scheme" | head -n1)
+secondary=$(sed -n 's/.*secondary = "\([0-9A-Fa-f]\{6\}\)".*/\1/p' "$scheme" | head -n1)
+key=$(sed -n 's/.*primaryPaletteKeyColor = "\([0-9A-Fa-f]\{6\}\)".*/\1/p' "$scheme" | head -n1)
+
+[[ -n "$primary" && -n "$secondary" && -n "$key" ]] || exit 0
+
+new_colors="#${primary},#${secondary},#${key}"
+current_colors=$(sed -n 's/^colors=//p' "$config" 2>/dev/null | head -n1 || true)
+if [[ "$current_colors" == "$new_colors" ]]; then
+    exit 0
+fi
+
+hypr-visualizer-settings --set theme=custom --set "colors=$new_colors" >/dev/null
