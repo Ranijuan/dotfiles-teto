@@ -6,7 +6,11 @@
     },
     "background": {
         "visualiser": {
-            "enabled": true
+            "enabled": false,
+            "autoHide": true,
+            "blur": true,
+            "rounding": 2,
+            "spacing": 0
         },
         "wallpaperEnabled": true
     },
@@ -124,7 +128,8 @@
         "dataUnits": "Decimal",
         "gpuType": "Generic",
         "weatherLocation": "3.385900148214995,-76.55312649033523",
-        "weatherUnits": "Celsius"
+        "weatherUnits": "Celsius",
+        "visualiserBars": 18
     },
     "sidebar": {
         "dragThreshold": 100,

@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch Caelestia wallpaper palette changes
+
+[Path]
+PathChanged=%h/.config/hypr/scheme/current.lua
+Unit=hypr-visualizer-colors.service
+
+[Install]
+WantedBy=default.target

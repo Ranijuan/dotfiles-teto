@@ -14,3 +14,18 @@ Code/
 Code - OSS/
 pulse/
 go/telemetry/
+*.bak*
+uv/
+vivaldi/
+zen/
+Arduino IDE/
+BraveSoftware/
+Codex/
+_papelera/
+arduino-ide/
+chromium/
+google-chrome*/
+microsoft-edge/
+obsidian/
+opera/
+spotdl/

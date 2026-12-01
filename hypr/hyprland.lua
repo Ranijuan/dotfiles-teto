@@ -79,3 +79,7 @@ require("hyprland.keybinds")
 if maybe_create(home .. "/.config/caelestia/hypr-user.lua") then
     require("hypr-user")
 end
+
+-- hypr-visualizer desktop audio bars
+hl.on("hyprland.start", function() hl.exec_cmd("\"" .. os.getenv("HOME") .. "/.local/bin/hypr-visualizer\"") end)
+hl.window_rule({ name = "hypr-visualizer-settings", match = { class = "^io.github.hyprvisualizer.Settings$" }, float = true, size = "640 800" })

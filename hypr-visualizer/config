@@ -1,0 +1,13 @@
+# hypr-visualizer — reloads automatically within one second
+theme=custom
+style=pill
+motion=natural
+lockscreen=on
+bar_width=6
+gap=0
+height=0.70
+opacity=0.72
+glow=0.28
+attack=0.055
+release=0.24
+colors=#f8b6b7,#e6bdbd,#a0686a

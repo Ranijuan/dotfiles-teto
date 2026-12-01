@@ -1,0 +1,6 @@
+[Unit]
+Description=Sync Hypr Visualizer colors with Caelestia system palette
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/sync-hypr-visualizer-colors
