@@ -15,6 +15,7 @@ use teto_suite::*;
 enum Tab {
     Musica,
     Descargar,
+    Biblioteca,
 }
 
 struct Player {
@@ -30,6 +31,15 @@ struct Player {
     results: Arc<Mutex<Vec<(String, String)>>>,
     log: Arc<Mutex<Vec<String>>>,
     dl_done: Arc<AtomicBool>,
+    confirm: Option<PathBuf>,
+    gfilter: String,
+    progress: Arc<Mutex<(u32, u32)>>,
+}
+
+fn parse_progress(line: &str) -> Option<(u32, u32)> {
+    let t = line.trim().strip_suffix("complete")?.trim();
+    let (a, b) = t.split_once('/')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
 fn ctl(args: &[&str]) {
@@ -68,6 +78,9 @@ impl Player {
             results: Arc::new(Mutex::new(vec![])),
             log: Arc::new(Mutex::new(vec![])),
             dl_done: Arc::new(AtomicBool::new(false)),
+            confirm: None,
+            gfilter: String::new(),
+            progress: Arc::new(Mutex::new((0, 0))),
         }
     }
 
@@ -112,10 +125,15 @@ impl Player {
         let status = self.status.clone();
         let log = self.log.clone();
         let done = self.dl_done.clone();
+        let progress = self.progress.clone();
+        *progress.lock().unwrap() = (0, 0);
         *status.lock().unwrap() = "Descargando...".into();
         log.lock().unwrap().clear();
         thread::spawn(move || {
-            let ok = yt_download_smart(&target, |line| {
+            let ok = download_any(&target, |line| {
+                if let Some(p) = parse_progress(&line) {
+                    *progress.lock().unwrap() = p;
+                }
                 let mut l = log.lock().unwrap();
                 l.push(line);
                 if l.len() > 30 {
@@ -176,7 +194,81 @@ impl Player {
         }
     }
 
+    fn ui_gallery(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Actualizar").clicked() {
+                self.songs = list_songs();
+            }
+            if ui.button("Abrir carpeta").clicked() {
+                let mut c = Command::new("xdg-open");
+                c.arg(music_dir());
+                spawn_detached(c);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Buscar:");
+            ui.text_edit_singleline(&mut self.gfilter);
+        });
+        let f = self.gfilter.to_lowercase();
+        let shown = self
+            .songs
+            .iter()
+            .filter(|p| f.is_empty() || song_name(p).to_lowercase().contains(&f))
+            .count();
+        if f.is_empty() {
+            ui.label(format!("{} canciones descargadas", self.songs.len()));
+        } else {
+            ui.label(format!("{} de {} canciones", shown, self.songs.len()));
+        }
+        ui.separator();
+
+        let mut ask: Option<PathBuf> = None;
+        let mut del: Option<PathBuf> = None;
+        let mut cancel = false;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for p in &self.songs {
+                let name = song_name(p);
+                if !f.is_empty() && !name.to_lowercase().contains(&f) {
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    if self.confirm.as_ref() == Some(p) {
+                        ui.label(format!("¿Borrar \"{}\"?", song_name(p)));
+                        if ui.button("Sí").clicked() {
+                            del = Some(p.clone());
+                        }
+                        if ui.button("No").clicked() {
+                            cancel = true;
+                        }
+                    } else {
+                        if ui.button("Borrar").clicked() {
+                            ask = Some(p.clone());
+                        }
+                        ui.label(song_name(p));
+                    }
+                });
+            }
+        });
+        if let Some(p) = ask {
+            self.confirm = Some(p);
+        }
+        if cancel {
+            self.confirm = None;
+        }
+        if let Some(p) = del {
+            let _ = std::fs::remove_file(&p);
+            self.confirm = None;
+            self.songs = list_songs();
+        }
+    }
+
     fn ui_download(&mut self, ui: &mut egui::Ui) {
+        let (d, t) = *self.progress.lock().unwrap();
+        if t > 0 {
+            let frac = d as f32 / t as f32;
+            ui.add(egui::ProgressBar::new(frac).text(format!("{d}/{t}  ({}%)", (frac * 100.0) as u32)));
+            ui.separator();
+        }
         ui.label("Buscar en internet (nombre o URL):");
         ui.text_edit_singleline(&mut self.query);
         if ui.button("Buscar").clicked() {
@@ -224,11 +316,13 @@ impl eframe::App for Player {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Musica, "Música");
                 ui.selectable_value(&mut self.tab, Tab::Descargar, "Descargar");
+                ui.selectable_value(&mut self.tab, Tab::Biblioteca, "Biblioteca");
             });
             ui.separator();
             match self.tab {
                 Tab::Musica => self.ui_music(ui),
                 Tab::Descargar => self.ui_download(ui),
+                Tab::Biblioteca => self.ui_gallery(ui),
             }
         });
     }
