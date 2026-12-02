@@ -114,6 +114,7 @@ enum Tab {
     Galeria,
 }
 
+#[allow(dead_code)]
 struct App {
     tab: Tab,
     alarms: Vec<Alarm>,
@@ -126,6 +127,7 @@ struct App {
     confirm: Option<PathBuf>,
 }
 
+#[allow(dead_code)]
 impl App {
     fn new() -> Self {
         Self {
