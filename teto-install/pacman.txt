@@ -73,6 +73,7 @@ ollama
 packagekit
 packagekit-qt6
 pacman-contrib
+rebuild-detector
 papirus-icon-theme
 pavucontrol
 piper
