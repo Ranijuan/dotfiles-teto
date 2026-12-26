@@ -46,42 +46,95 @@ fn run_cmd(args: &[&str]) -> String {
 
 // (paquetes de repos, paquetes del AUR). Err si falta checkupdates o falla.
 fn pending_updates() -> Result<(String, String), String> {
-    match Command::new("checkupdates").output() {
-        Ok(o) => {
-            if o.status.code() == Some(1) {
-                return Err(format!(
-                    "checkupdates fallo: {}",
-                    strip_ansi(&String::from_utf8_lossy(&o.stderr))
-                ));
-            }
-            let repo = strip_ansi(&String::from_utf8_lossy(&o.stdout));
-            let aur = match Command::new("yay").arg("-Qua").output() {
-                Ok(a) => strip_ansi(&String::from_utf8_lossy(&a.stdout)),
-                Err(_) => String::new(),
-            };
-            Ok((repo, aur))
+    let repo_out = Command::new("checkupdates")
+        .output()
+        .map_err(|e| format!("No pude ejecutar checkupdates. Instala pacman-contrib: {e}"))?;
+    let repo = match repo_out.status.code() {
+        Some(0) | Some(2) => strip_ansi(&String::from_utf8_lossy(&repo_out.stdout)),
+        code => {
+            let stdout = strip_ansi(&String::from_utf8_lossy(&repo_out.stdout));
+            let stderr = strip_ansi(&String::from_utf8_lossy(&repo_out.stderr));
+            return Err(format!("checkupdates fallo con codigo {:?}: {}{}", code, stdout, stderr));
         }
-        Err(_) => Err("Falta checkupdates. Instala con: sudo pacman -S pacman-contrib".to_string()),
+    };
+    Ok((repo, pending_aur_updates()?))
+}
+
+fn pending_aur_updates() -> Result<String, String> {
+    let output = Command::new("yay")
+        .arg("-Qua")
+        .output()
+        .map_err(|e| format!("No pude ejecutar yay -Qua para consultar el AUR: {e}"))?;
+    classify_yay_updates(
+        output.status.code(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+fn classify_yay_updates(code: Option<i32>, stdout: &str, stderr: &str) -> Result<String, String> {
+    let stdout = strip_ansi(stdout);
+    let stderr = strip_ansi(stderr);
+    match code {
+        Some(0) => Ok(stdout),
+        Some(1) if stdout.trim().is_empty() && stderr.trim().is_empty() => Ok(String::new()),
+        _ => Err(format!("yay -Qua fallo con codigo {:?}: {}{}", code, stdout, stderr)),
     }
+}
+
+fn run_yay_upgrade() -> Result<String, String> {
+    let output = Command::new("yay")
+        .args(["-Sua", "--noconfirm", "--sudo", "pkexec"])
+        .output()
+        .map_err(|e| format!("No pude ejecutar yay -Sua: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() {
+        return Ok(format!("{}{}", stdout, stderr));
+    }
+    Err(format!(
+        "yay -Sua fallo con codigo {:?}: {}{}",
+        output.status.code(),
+        stdout,
+        stderr
+    ))
 }
 
 fn count_lines(s: &str) -> usize {
     s.lines().filter(|l| !l.trim().is_empty()).count()
 }
 
-fn foreign_pkgs() -> HashSet<String> {
-    let (_, out) = run_ok(&["pacman", "-Qmq"]);
-    out.lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect()
+fn foreign_pkgs() -> Result<HashSet<String>, String> {
+    let output = Command::new("pacman")
+        .args(["-Qmq"])
+        .output()
+        .map_err(|e| format!("No pude ejecutar pacman -Qmq: {e}"))?;
+    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    match output.status.code() {
+        Some(0) => {}
+        Some(1) if stdout.trim().is_empty() && stderr.trim().is_empty() => {
+            return Ok(HashSet::new());
+        }
+        code => {
+            return Err(format!(
+                "pacman -Qmq fallo con codigo {:?}: {}{}",
+                code, stdout, stderr
+            ));
+        }
+    }
+    Ok(stdout
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect())
 }
 
-// Para cada paquete de repos pendiente, que paquetes del AUR dependen de el
-fn impact(repo_pending: &str) -> String {
-    let foreign = foreign_pkgs();
+// Para cada paquete de repos pendiente, que paquetes externos dependen de el
+fn impact(repo_pending: &str) -> Result<String, String> {
+    let foreign = foreign_pkgs()?;
     if foreign.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     let mut out = String::new();
     for line in repo_pending.lines() {
@@ -89,36 +142,73 @@ fn impact(repo_pending: &str) -> String {
         if name.is_empty() {
             continue;
         }
-        let (ok, deps) = run_ok(&["pactree", "-r", "-u", name]);
-        if !ok {
-            continue;
+        let output = Command::new("pactree")
+            .args(["-r", "-u", name])
+            .output()
+            .map_err(|e| format!("No pude ejecutar pactree para {name}: {e}"))?;
+        let deps = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        if !output.status.success() {
+            return Err(format!(
+                "pactree fallo para {name} con codigo {:?}: {}{}",
+                output.status.code(),
+                deps,
+                stderr
+            ));
         }
         let hit: Vec<&str> = deps
             .lines()
-            .map(|l| l.trim())
-            .filter(|l| *l != name && foreign.contains(*l))
+            .map(str::trim)
+            .filter(|line| *line != name && foreign.contains(*line))
             .collect();
         if !hit.is_empty() {
             out.push_str(&format!("  {} -> {}\n", name, hit.join(", ")));
         }
     }
-    out
+    Ok(out)
 }
 
-// Paquetes que quedaron desfasados y hay que reconstruir
-fn stale_packages() -> Vec<String> {
-    let (_, out) = run_ok(&["checkrebuild"]);
-    if out.trim_start().starts_with("Error") {
-        return Vec::new();
+// Paquetes que checkrebuild detecta como afectados. La salida es repo<TAB>paquete.
+fn stale_packages() -> Result<Vec<String>, String> {
+    let output = Command::new("checkrebuild")
+        .output()
+        .map_err(|e| format!("No pude ejecutar checkrebuild. Instala rebuild-detector: {e}"))?;
+    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        return Err(format!(
+            "checkrebuild fallo con codigo {:?}: {}{}",
+            output.status.code(),
+            stdout,
+            stderr
+        ));
     }
-    let mut v: Vec<String> = out
-        .lines()
-        .filter_map(|l| l.split_whitespace().last())
-        .map(|s| s.to_string())
-        .collect();
-    v.sort();
-    v.dedup();
-    v
+    parse_stale_output(&stdout)
+}
+
+fn parse_stale_output(out: &str) -> Result<Vec<String>, String> {
+    let mut packages = Vec::new();
+    for line in out.lines().filter(|line| !line.trim().is_empty()) {
+        let invalid = || format!("Formato inesperado de checkrebuild: {line:?}");
+        let mut fields = line.split('\t');
+        let repo = fields.next().unwrap_or_default();
+        let package = fields.next().unwrap_or_default();
+        if fields.next().is_some()
+            || repo.is_empty()
+            || repo.chars().any(char::is_whitespace)
+            || package.is_empty()
+            || package.starts_with(['-', '.'])
+            || !package
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_@.+-".contains(c))
+        {
+            return Err(invalid());
+        }
+        packages.push(package.to_string());
+    }
+    packages.sort();
+    packages.dedup();
+    Ok(packages)
 }
 
 fn arch_news() -> String {
@@ -168,6 +258,62 @@ fn confirm<F: Fn() + 'static>(
     dialog.present();
 }
 
+fn run_background_job<F>(buf: gtk::TextBuffer, button: gtk::Button, job: F)
+where
+    F: FnOnce() -> String + Send + 'static,
+{
+    button.set_sensitive(false);
+    let (tx, rx) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        let _ = tx.send(job());
+    });
+    glib::timeout_add_local(Duration::from_millis(100), move || match rx.try_recv() {
+        Ok(result) => {
+            buf.set_text(&result);
+            button.set_sensitive(true);
+            glib::ControlFlow::Break
+        }
+        Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+        Err(mpsc::TryRecvError::Disconnected) => {
+            buf.set_text("Snapper termino sin devolver resultado.");
+            button.set_sensitive(true);
+            glib::ControlFlow::Break
+        }
+    });
+}
+
+fn run_background_command(buf: gtk::TextBuffer, button: gtk::Button, args: Vec<String>) {
+    run_background_job(buf, button, move || {
+        let Some(program) = args.first() else {
+            return "No se especifico un comando.".to_string();
+        };
+        match Command::new(program).args(&args[1..]).output() {
+            Ok(output) => {
+                let mut result = String::from_utf8_lossy(&output.stdout).to_string();
+                result.push_str(&String::from_utf8_lossy(&output.stderr));
+                let result = strip_ansi(&result);
+                if output.status.success() {
+                    if result.trim().is_empty() {
+                        format!("{program} termino correctamente sin salida.")
+                    } else {
+                        result
+                    }
+                } else {
+                    let status = output.status.code()
+                        .map(|code| format!("codigo {code}"))
+                        .unwrap_or_else(|| "termino por senal".to_string());
+                    if result.trim().is_empty() {
+                        format!("{program} fallo ({status}) sin mensaje de error.")
+                    } else {
+                        format!("{program} fallo ({status}):\n{result}")
+                    }
+                }
+            }
+            Err(error) => format!("No se pudo ejecutar {program}: {error}"),
+        }
+    });
+}
+
 fn build_respaldos_page(output: &gtk::TextView) -> gtk::Box {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
     page.set_margin_top(20);
@@ -177,50 +323,46 @@ fn build_respaldos_page(output: &gtk::TextView) -> gtk::Box {
 
     let btn_crear = gtk::Button::with_label("Crear snapshot");
     let btn_listar = gtk::Button::with_label("Listar snapshots");
-    let btn_volver = gtk::Button::with_label("Volver a uno (editar numero abajo)");
-    let entry_num = gtk::Entry::new();
-    entry_num.set_placeholder_text(Some("numero del snapshot"));
+    let nota_restauracion = gtk::Label::new(Some(
+        "La restauracion esta desactivada: undochange puede dejar archivos y la base de pacman en versiones distintas. El rollback arrancable requiere verificar subvolumenes y configuracion de arranque.",
+    ));
+    nota_restauracion.set_wrap(true);
+    nota_restauracion.set_xalign(0.0);
+    let btn_volver = gtk::Button::with_label("Restauracion desactivada por seguridad");
+    btn_volver.set_sensitive(false);
+    btn_volver.set_tooltip_text(Some(
+        "No se habilitara hasta validar una recuperacion completa en una VM equivalente.",
+    ));
 
     let buf = output.buffer();
-
     {
         let buf = buf.clone();
+        let button = btn_crear.clone();
         btn_crear.connect_clicked(move |_| {
-            let res = run_cmd(&["sudo", "snapper", "-c", "root", "create", "-d", "manual teto-tools"]);
-            buf.set_text(&res);
-        });
-    }
-    {
-        let buf = buf.clone();
-        btn_listar.connect_clicked(move |_| {
-            let res = run_cmd(&["snapper", "-c", "root", "list"]);
-            buf.set_text(&res);
-        });
-    }
-    {
-        let buf = buf.clone();
-        let entry_num = entry_num.clone();
-        btn_volver.connect_clicked(move |b| {
-            let num = entry_num.text().to_string().trim().to_string();
-            if num.is_empty() || num == "0" || !num.chars().all(|c| c.is_ascii_digit()) {
-                buf.set_text("Escribe un numero de snapshot valido (solo digitos, mayor que 0).");
-                return;
-            }
-            let body = format!(
-                "Se deshacen los cambios del sistema desde el snapshot {num}. Antes se crea un snapshot nuevo por si te arrepientes."
+            run_background_command(
+                buf.clone(),
+                button.clone(),
+                ["pkexec", "snapper", "-c", "root", "create", "-d", "manual teto-tools"]
+                    .into_iter().map(str::to_string).collect(),
             );
-            let buf = buf.clone();
-            confirm(b, "¿Volver a este snapshot?", &body, "Volver", true, move || {
-                let _ = run_ok(&["sudo", "snapper", "-c", "root", "create", "-d", "antes de volver"]);
-                let res = run_cmd(&["sudo", "snapper", "-c", "root", "undochange", &format!("{num}..0")]);
-                buf.set_text(&res);
-            });
+        });
+    }
+    {
+        let buf = buf.clone();
+        let button = btn_listar.clone();
+        btn_listar.connect_clicked(move |_| {
+            run_background_command(
+                buf.clone(),
+                button.clone(),
+                ["pkexec", "snapper", "-c", "root", "list"]
+                    .into_iter().map(str::to_string).collect(),
+            );
         });
     }
 
     page.append(&btn_crear);
     page.append(&btn_listar);
-    page.append(&entry_num);
+    page.append(&nota_restauracion);
     page.append(&btn_volver);
     page
 }
@@ -242,7 +384,6 @@ enum Task {
 
 fn run_search(tx: mpsc::Sender<Msg>) {
     let send = |s: String| { let _ = tx.send(Msg::Append(s)); };
-
     if Path::new(PACMAN_LOCK).exists() {
         let _ = tx.send(Msg::Warn("Hay otro pacman en marcha (db.lck). Espera a que termine.".into()));
         let _ = tx.send(Msg::Updates(false));
@@ -250,12 +391,11 @@ fn run_search(tx: mpsc::Sender<Msg>) {
         let _ = tx.send(Msg::Done);
         return;
     }
-
     send("Buscando actualizaciones (repos + AUR)...\n".into());
     let (repo, aur) = match pending_updates() {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = tx.send(Msg::Warn(e));
+        Ok(result) => result,
+        Err(error) => {
+            let _ = tx.send(Msg::Warn(error));
             let _ = tx.send(Msg::Updates(false));
             let _ = tx.send(Msg::Rebuild(false));
             let _ = tx.send(Msg::Done);
@@ -264,201 +404,228 @@ fn run_search(tx: mpsc::Sender<Msg>) {
     };
     let n_repo = count_lines(&repo);
     let n_aur = count_lines(&aur);
+    send("Revisando paquetes que requieren reconstruccion...\n".into());
+    let stale = match stale_packages() {
+        Ok(packages) => Some(packages),
+        Err(error) => {
+            send(format!("No pude comprobar paquetes afectados: {error}\n"));
+            let _ = tx.send(Msg::Warn(error));
+            None
+        }
+    };
 
-    send("Revisando paquetes desfasados...\n".into());
-    let stale = stale_packages();
-
-    if n_repo + n_aur == 0 && stale.is_empty() {
-        send("\nEl sistema ya esta al dia y no hay nada desfasado. No hace falta hacer nada.\n".into());
+    if n_repo + n_aur == 0 && stale.as_ref().is_some_and(Vec::is_empty) {
+        send("\nNo hay actualizaciones ni paquetes afectados por reconstruccion.\n".into());
         let _ = tx.send(Msg::Updates(false));
         let _ = tx.send(Msg::Rebuild(false));
         let _ = tx.send(Msg::Done);
         return;
     }
-
     if n_repo > 0 {
         send(format!("\n== {n_repo} paquetes de los repos por actualizar ==\n{repo}"));
-        send("\nRevisando si eso afecta paquetes del AUR...\n".into());
-        let imp = impact(&repo);
-        if imp.is_empty() {
-            send("Nada del AUR depende de lo que se va a actualizar.\n".into());
-        } else {
-            send(format!(
-                "Estos paquetes del AUR dependen de lo que se va a actualizar; despues quiza haya que reconstruirlos (el boton lo hace):\n{imp}"
-            ));
+        match impact(&repo) {
+            Ok(imp) if imp.is_empty() => {
+                send("No hay dependencias externas detectadas.\n".into());
+            }
+            Ok(imp) => send(format!("Paquetes externos afectados:\n{imp}")),
+            Err(error) => {
+                send(format!("No pude comprobar dependencias externas: {error}\n"));
+                let _ = tx.send(Msg::Warn(error));
+            }
         }
     }
     if n_aur > 0 {
         send(format!("\n== {n_aur} paquetes del AUR por actualizar ==\n{aur}"));
     }
-    if !stale.is_empty() {
+    if let Some(stale) = stale.as_ref().filter(|packages| !packages.is_empty()) {
         send(format!(
-            "\n== Paquetes desfasados (hay que reconstruirlos) ==\n{}\n",
+            "\n== Paquetes que checkrebuild marca para reconstruccion ==\n{}\n",
             stale.join("\n")
         ));
     }
-
     let news = arch_news();
     if !news.trim().is_empty() {
-        send(format!(
-            "\n== Noticias de Arch (revisa si piden algo manual) ==\n{news}\n"
-        ));
+        send(format!("\n== Noticias de Arch ==\n{news}\n"));
     }
-
     let _ = tx.send(Msg::Updates(n_repo + n_aur > 0));
-    let _ = tx.send(Msg::Rebuild(!stale.is_empty()));
+    let _ = tx.send(Msg::Rebuild(stale.as_ref().is_some_and(|p| !p.is_empty())));
     let _ = tx.send(Msg::Done);
 }
 
+
 fn run_update(tx: mpsc::Sender<Msg>) {
     let send = |s: String| { let _ = tx.send(Msg::Append(s)); };
-    let abort = |msg: &str| {
-        let _ = tx.send(Msg::Warn(msg.to_string()));
+    let abort = |message: &str| {
+        let _ = tx.send(Msg::Warn(message.to_string()));
+        let _ = tx.send(Msg::Updates(false));
+        let _ = tx.send(Msg::Rebuild(false));
         let _ = tx.send(Msg::Done);
     };
-
     if Path::new(PACMAN_LOCK).exists() {
         abort("Hay otro pacman en marcha (db.lck). No se hizo nada.");
         return;
     }
-
     match pending_updates() {
-        Ok((r, a)) => {
-            if r.trim().is_empty() && a.trim().is_empty() {
-                send("El sistema ya esta al dia. No se hizo nada.\n".into());
-                let _ = tx.send(Msg::Updates(false));
-                let _ = tx.send(Msg::Done);
-                return;
-            }
+        Ok((repo, aur)) if repo.trim().is_empty() && aur.trim().is_empty() => {
+            send("El sistema ya esta al dia. No se hizo nada.\n".into());
+            let _ = tx.send(Msg::Updates(false));
+            let _ = tx.send(Msg::Rebuild(false));
+            let _ = tx.send(Msg::Done);
+            return;
         }
-        Err(e) => {
-            abort(&e);
+        Ok(_) => {}
+        Err(error) => {
+            abort(&error);
             return;
         }
     }
-
     send("== 1) Revisando que todo este bien ANTES ==\n".into());
-    let check_antes = run_cmd(&["teto-check-shell"]);
-    send(check_antes.clone());
-    if check_antes.contains("AVISO") {
-        send("\nSe detuvo: algo ya estaba roto antes de empezar. Arreglalo primero.\n".into());
-        abort("Algo ya estaba roto ANTES de actualizar. No se hizo nada mas.");
+    let (health_ok, health_output) = run_ok(&["teto-check-shell"]);
+    send(health_output.clone());
+    if !health_ok || health_output.contains("AVISO") {
+        abort("La comprobacion previa fallo o detecto un problema. No se actualizo nada.");
         return;
     }
-
     send("\n== 2) Creando snapshot de respaldo ==\n".into());
-    let (snap_ok, snap_out) = run_ok(&["sudo", "snapper", "-c", "root", "create", "-d", "antes de actualizar"]);
-    send(snap_out);
+    let (snap_ok, snap_output) = run_ok(&[
+        "pkexec", "snapper", "-c", "root", "create", "-d", "antes de actualizar",
+    ]);
+    send(snap_output);
     if !snap_ok {
-        send("\nNo se pudo crear el snapshot. Se cancela para no actualizar sin respaldo.\n".into());
-        abort("Fallo el snapshot. No se actualizo nada.");
+        abort("No se pudo crear el snapshot. Se cancelo la actualizacion.");
         return;
     }
-
     send("\n== 3) pacman -Syu ==\n".into());
-    let (pac_ok, pac_out) = run_ok(&["sudo", "pacman", "-Syu", "--noconfirm"]);
-    send(pac_out);
+    let (pac_ok, pac_output) = run_ok(&["pkexec", "pacman", "-Syu", "--noconfirm"]);
+    send(pac_output);
     if !pac_ok {
-        abort("pacman fallo. Revisa el texto de arriba; puedes volver atras con snapper.");
+        abort("pacman fallo. El snapshot no garantiza un rollback arrancable.");
         return;
     }
-
-    send("\n== 4) yay -Sua (AUR) ==\n".into());
-    let (aur_ok, aur_out) = run_ok(&["yay", "-Sua", "--noconfirm"]);
-    send(aur_out);
-
-    send("\n== 5) Buscando paquetes desfasados ==\n".into());
-    let stale = stale_packages();
-    if stale.is_empty() {
-        send("Nada desfasado.\n".into());
-    } else {
-        send(format!("{}\n", stale.join("\n")));
+    send("\n== 4) Comprobando y actualizando AUR ==\n".into());
+    let aur_result = match pending_aur_updates() {
+        Ok(aur) if aur.trim().is_empty() => {
+            Ok("No hay paquetes del AUR por actualizar.".to_string())
+        }
+        Ok(_) => run_yay_upgrade(),
+        Err(error) => Err(error),
+    };
+    match &aur_result {
+        Ok(output) => send(output.clone()),
+        Err(error) => send(error.clone()),
     }
-
+    send("\n== 5) Buscando paquetes que requieren reconstruccion ==\n".into());
+    let stale = match stale_packages() {
+        Ok(packages) => {
+            if packages.is_empty() {
+                send("Nada desfasado.\n".into());
+            } else {
+                send(format!("{}\n", packages.join("\n")));
+            }
+            Some(packages)
+        }
+        Err(error) => {
+            send(format!("No pude comprobar paquetes afectados: {error}\n"));
+            None
+        }
+    };
     send("\n== 6) Revisando que todo siga bien DESPUES ==\n".into());
-    let check_despues = run_cmd(&["teto-check-shell"]);
-    send(check_despues.clone());
-
-    let mut avisos: Vec<String> = Vec::new();
-    if !aur_ok {
-        avisos.push("yay (AUR) dio errores, revisa el texto de arriba.".to_string());
+    let (health_ok, health_output) = run_ok(&["teto-check-shell"]);
+    send(health_output.clone());
+    let mut warnings = Vec::new();
+    if aur_result.is_err() {
+        warnings.push("Fallaron la consulta o actualizacion del AUR.".to_string());
     }
-    if !stale.is_empty() {
-        avisos.push(format!(
-            "Hay {} paquetes desfasados: usa el boton Reconstruir desfasados.",
-            stale.len()
-        ));
+    if stale.as_ref().is_some_and(|packages| !packages.is_empty()) {
+        warnings.push("Quedaron paquetes que requieren una revision o reconstruccion.".to_string());
     }
-    if check_despues.contains("AVISO") {
-        avisos.push("Caelestia quedo roto tras actualizar. Puedes volver atras con snapper (pestaña Respaldos).".to_string());
+    if stale.is_none() {
+        warnings.push("No pude verificar si quedaron paquetes afectados.".to_string());
+    }
+    if !health_ok {
+        warnings.push("No pude completar la comprobacion de Caelestia despues de actualizar.".to_string());
+    } else if health_output.contains("AVISO") {
+        warnings.push("Caelestia quedo roto tras actualizar; Teto Tools no ofrece rollback arrancable.".to_string());
     }
     if reboot_needed() {
-        avisos.push("Se actualizo el kernel: reinicia el PC cuando puedas.".to_string());
+        warnings.push("Se actualizo el kernel: reinicia el PC cuando puedas.".to_string());
     }
-    if !avisos.is_empty() {
-        let _ = tx.send(Msg::Warn(avisos.join("\n")));
+    if !warnings.is_empty() {
+        let _ = tx.send(Msg::Warn(warnings.join("\n")));
     } else {
         send("\nListo, todo salio bien.\n".into());
     }
     let _ = tx.send(Msg::Updates(false));
-    let _ = tx.send(Msg::Rebuild(!stale.is_empty()));
+    let _ = tx.send(Msg::Rebuild(stale.as_ref().is_some_and(|p| !p.is_empty())));
     let _ = tx.send(Msg::Done);
 }
 
+
 fn run_rebuild(tx: mpsc::Sender<Msg>) {
     let send = |s: String| { let _ = tx.send(Msg::Append(s)); };
-    let abort = |msg: &str| {
-        let _ = tx.send(Msg::Warn(msg.to_string()));
+    let abort = |message: &str| {
+        let _ = tx.send(Msg::Warn(message.to_string()));
+        let _ = tx.send(Msg::Updates(false));
+        let _ = tx.send(Msg::Rebuild(false));
         let _ = tx.send(Msg::Done);
     };
-
     if Path::new(PACMAN_LOCK).exists() {
         abort("Hay otro pacman en marcha (db.lck). No se hizo nada.");
         return;
     }
-
-    send("Buscando paquetes desfasados...\n".into());
-    let stale = stale_packages();
+    send("Buscando paquetes que requieren reconstruccion...\n".into());
+    let stale = match stale_packages() {
+        Ok(packages) => packages,
+        Err(error) => {
+            abort(&format!("No pude comprobar paquetes afectados: {error}"));
+            return;
+        }
+    };
     if stale.is_empty() {
-        send("No hay nada desfasado. No se hizo nada.\n".into());
+        send("No hay nada que reconstruir. No se hizo nada.\n".into());
         let _ = tx.send(Msg::Rebuild(false));
         let _ = tx.send(Msg::Done);
         return;
     }
     send(format!("Se van a reconstruir:\n{}\n", stale.join("\n")));
-
     send("\n== Creando snapshot de respaldo ==\n".into());
-    let (snap_ok, snap_out) = run_ok(&["sudo", "snapper", "-c", "root", "create", "-d", "antes de reconstruir"]);
-    send(snap_out);
+    let (snap_ok, snap_output) = run_ok(&[
+        "pkexec", "snapper", "-c", "root", "create", "-d", "antes de reconstruir",
+    ]);
+    send(snap_output);
     if !snap_ok {
-        abort("Fallo el snapshot. No se reconstruyo nada.");
+        abort("No se pudo crear el snapshot. No se reconstruyo nada.");
         return;
     }
-
-    send("\n== Reconstruyendo con yay (puede tardar) ==\n".into());
-    let mut args: Vec<&str> = vec!["yay", "-S", "--rebuild", "--noconfirm"];
-    for p in &stale {
-        args.push(p.as_str());
+    send("\n== Reconstruyendo con yay ==\n".into());
+    let mut args: Vec<&str> = vec![
+        "yay", "-S", "--rebuild", "--noconfirm", "--sudo", "pkexec",
+    ];
+    for package in &stale {
+        args.push(package);
     }
-    let (ok, out) = run_ok(&args);
-    send(out);
+    let (ok, output) = run_ok(&args);
+    send(output);
     if !ok {
-        abort("La reconstruccion dio errores. Revisa el texto de arriba; puedes volver atras con snapper.");
+        abort("La reconstruccion fallo; el snapshot no garantiza rollback arrancable.");
         return;
     }
-
-    let still = stale_packages();
+    let still = match stale_packages() {
+        Ok(packages) => packages,
+        Err(error) => {
+            abort(&format!("No pude verificar si quedaron paquetes afectados: {error}"));
+            return;
+        }
+    };
     let _ = tx.send(Msg::Rebuild(!still.is_empty()));
     if still.is_empty() {
         send("\nListo. Reinicia la barra o la sesion para usar las versiones nuevas.\n".into());
     } else {
-        let _ = tx.send(Msg::Warn(format!(
-            "Siguen desfasados: {}",
-            still.join(", ")
-        )));
+        let _ = tx.send(Msg::Warn(format!("Siguen afectados: {}", still.join(", "))));
     }
     let _ = tx.send(Msg::Done);
 }
+
 
 fn start_task(
     task: Task,
@@ -644,4 +811,56 @@ fn main() -> glib::ExitCode {
     });
 
     app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_yay_updates, count_lines, parse_stale_output, strip_ansi};
+
+    #[test]
+    fn limpia_colores_ansi() {
+        assert_eq!(strip_ansi("\u{1b}[31mrojo\u{1b}[0m"), "rojo");
+    }
+
+    #[test]
+    fn cuenta_lineas_no_vacias() {
+        assert_eq!(count_lines("a\n\n b \n"), 2);
+    }
+
+    #[test]
+    fn extrae_segunda_columna_de_checkrebuild() {
+        let output = "core\tglibc\nextra\topenssl\ncore\tglibc\n";
+        assert_eq!(parse_stale_output(output).unwrap(), vec!["glibc", "openssl"]);
+    }
+
+    #[test]
+    fn salida_vacia_significa_sin_paquetes_afectados() {
+        assert!(parse_stale_output("\n  \n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rechaza_filas_invalidas() {
+        for output in ["core glibc", "core\t", "\tglibc", "core\tglibc\textra"] {
+            assert!(parse_stale_output(output).is_err());
+        }
+    }
+
+    #[test]
+    fn yay_sin_salida_y_codigo_uno_es_sin_actualizaciones() {
+        assert_eq!(classify_yay_updates(Some(1), "", "").unwrap(), "");
+    }
+
+    #[test]
+    fn yay_codigo_cero_entrega_lista() {
+        assert_eq!(
+            classify_yay_updates(Some(0), "pkg 1 -> 2\n", "").unwrap(),
+            "pkg 1 -> 2\n"
+        );
+    }
+
+    #[test]
+    fn yay_con_error_no_es_interpretado_como_sin_actualizaciones() {
+        assert!(classify_yay_updates(Some(1), "", "fallo de red").is_err());
+        assert!(classify_yay_updates(Some(2), "", "").is_err());
+    }
 }
